@@ -1,165 +1,153 @@
 #!/bin/bash
 
-# ============================================
-# AWS RESOURCE CLEANUP SCRIPT
-# ============================================
-
 set -euo pipefail
 
-echo "======================================"
-echo "AWS RESOURCE CLEANUP STARTING"
-echo "======================================"
+#############################################
+# AWS RESOURCE CLEANUP SCRIPT
+#############################################
 
-# ============================================
+log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
+}
+
+#############################################
 # VARIABLES
-# ============================================
+#############################################
 
 INSTANCE_IDS=(
     "i-08081769a61f4172c"
 )
 
+RDS_ID="mysqlserver01"
 BUCKET_NAME="abraham-dev-bucket-001"
 IAM_USER="abraham-dev-user"
-RDS_ID="mysqlserver01"
 
-# ============================================
-# 1. TERMINATE EC2 INSTANCES
-# ============================================
+#############################################
+# EC2
+#############################################
 
-echo ""
-echo "Checking EC2 instances..."
-
-EXISTING_INSTANCES=()
+log "Checking EC2 instances..."
 
 for INSTANCE_ID in "${INSTANCE_IDS[@]}"; do
-    if aws ec2 describe-instances \
+
+    STATE=$(aws ec2 describe-instances \
         --instance-ids "$INSTANCE_ID" \
         --query "Reservations[].Instances[].State.Name" \
-        --output text >/dev/null 2>&1; then
+        --output text 2>/dev/null || true)
 
-        EXISTING_INSTANCES+=("$INSTANCE_ID")
-    else
-        echo "Instance $INSTANCE_ID does not exist."
+    if [[ -z "$STATE" || "$STATE" == "None" ]]; then
+        log "EC2 $INSTANCE_ID does not exist."
+        continue
     fi
-done
 
-if [ ${#EXISTING_INSTANCES[@]} -gt 0 ]; then
+    if [[ "$STATE" == "terminated" ]]; then
+        log "EC2 $INSTANCE_ID already terminated."
+        continue
+    fi
 
-    echo "Terminating EC2 instances..."
+    log "Terminating $INSTANCE_ID..."
 
     aws ec2 terminate-instances \
-        --instance-ids "${EXISTING_INSTANCES[@]}"
-
-    echo "Waiting for EC2 termination..."
+        --instance-ids "$INSTANCE_ID"
 
     aws ec2 wait instance-terminated \
-        --instance-ids "${EXISTING_INSTANCES[@]}"
+        --instance-ids "$INSTANCE_ID"
 
-    echo "EC2 instances terminated."
+    log "$INSTANCE_ID terminated."
 
-fi
+done
 
-# ============================================
-# 2. DELETE RDS INSTANCE
-# ============================================
+#############################################
+# RDS
+#############################################
 
-echo ""
-echo "Checking RDS instance..."
+log "Checking RDS..."
 
 if aws rds describe-db-instances \
-    --db-instance-identifier "$RDS_ID" >/dev/null 2>&1; then
+    --db-instance-identifier "$RDS_ID" >/dev/null 2>&1
+then
 
-    echo "Deleting RDS instance..."
+    log "Deleting RDS..."
 
     aws rds delete-db-instance \
         --db-instance-identifier "$RDS_ID" \
         --skip-final-snapshot
 
-    echo "Waiting for RDS deletion..."
-
     aws rds wait db-instance-deleted \
         --db-instance-identifier "$RDS_ID"
 
-    echo "RDS instance deleted."
+    log "RDS deleted."
 
 else
 
-    echo "RDS instance does not exist."
+    log "RDS does not exist."
 
 fi
 
-# ============================================
-# 3. DELETE S3 BUCKET
-# ============================================
+#############################################
+# S3
+#############################################
 
-echo ""
-echo "Checking S3 bucket..."
+log "Checking S3 bucket..."
 
-if aws s3api head-bucket --bucket "$BUCKET_NAME" 2>/dev/null; then
+if aws s3api head-bucket \
+    --bucket "$BUCKET_NAME" >/dev/null 2>&1
+then
 
-    VERSIONING=$(aws s3api get-bucket-versioning \
+    log "Emptying bucket..."
+
+    aws s3 rm "s3://$BUCKET_NAME" \
+        --recursive || true
+
+    VERSION_IDS=$(aws s3api list-object-versions \
         --bucket "$BUCKET_NAME" \
-        --query Status \
-        --output text 2>/dev/null || echo "None")
+        --query 'Versions[].{Key:Key,VersionId:VersionId}' \
+        --output json)
 
-    if [[ "$VERSIONING" == "Enabled" || "$VERSIONING" == "Suspended" ]]; then
+    if [[ "$VERSION_IDS" != "[]" ]]; then
 
-        echo "Versioned bucket detected."
-
-        aws s3api list-object-versions \
+        aws s3api delete-objects \
             --bucket "$BUCKET_NAME" \
-            --output json \
-            --query='{Objects: Versions[].{Key:Key,VersionId:VersionId}}' \
-        | jq '.Objects |= map(select(.Key != null))' \
-        | jq 'select(.Objects | length > 0)' \
-        | aws s3api delete-objects \
-            --bucket "$BUCKET_NAME" \
-            --delete file:///dev/stdin || true
-
-        aws s3api list-object-versions \
-            --bucket "$BUCKET_NAME" \
-            --output json \
-            --query='{Objects: DeleteMarkers[].{Key:Key,VersionId:VersionId}}' \
-        | jq '.Objects |= map(select(.Key != null))' \
-        | jq 'select(.Objects | length > 0)' \
-        | aws s3api delete-objects \
-            --bucket "$BUCKET_NAME" \
-            --delete file:///dev/stdin || true
-
-    else
-
-        echo "Emptying bucket..."
-
-        aws s3 rm "s3://$BUCKET_NAME" --recursive
+            --delete "{\"Objects\":$VERSION_IDS}" || true
 
     fi
 
-    echo "Deleting bucket..."
+    DELETE_MARKERS=$(aws s3api list-object-versions \
+        --bucket "$BUCKET_NAME" \
+        --query 'DeleteMarkers[].{Key:Key,VersionId:VersionId}' \
+        --output json)
+
+    if [[ "$DELETE_MARKERS" != "[]" ]]; then
+
+        aws s3api delete-objects \
+            --bucket "$BUCKET_NAME" \
+            --delete "{\"Objects\":$DELETE_MARKERS}" || true
+
+    fi
 
     aws s3api delete-bucket \
         --bucket "$BUCKET_NAME"
 
-    echo "S3 bucket deleted."
+    log "Bucket deleted."
 
 else
 
-    echo "Bucket does not exist."
+    log "Bucket does not exist."
 
 fi
 
-# ============================================
-# 4. CLEAN IAM USER
-# ============================================
+#############################################
+# IAM
+#############################################
 
-echo ""
-echo "Checking IAM user..."
+log "Checking IAM user..."
 
 if aws iam get-user \
-    --user-name "$IAM_USER" >/dev/null 2>&1; then
+    --user-name "$IAM_USER" >/dev/null 2>&1
+then
 
-    echo "Cleaning IAM user..."
+    log "Cleaning IAM user..."
 
-    # Delete access keys
     for key in $(aws iam list-access-keys \
         --user-name "$IAM_USER" \
         --query 'AccessKeyMetadata[].AccessKeyId' \
@@ -169,14 +157,11 @@ if aws iam get-user \
             --user-name "$IAM_USER" \
             --access-key-id "$key"
 
-        echo "Deleted access key: $key"
     done
 
-    # Delete login profile
     aws iam delete-login-profile \
         --user-name "$IAM_USER" 2>/dev/null || true
 
-    # Detach managed policies
     for policy in $(aws iam list-attached-user-policies \
         --user-name "$IAM_USER" \
         --query 'AttachedPolicies[].PolicyArn' \
@@ -186,10 +171,8 @@ if aws iam get-user \
             --user-name "$IAM_USER" \
             --policy-arn "$policy"
 
-        echo "Detached policy: $policy"
     done
 
-    # Delete inline policies
     for policy in $(aws iam list-user-policies \
         --user-name "$IAM_USER" \
         --query 'PolicyNames[]' \
@@ -199,10 +182,8 @@ if aws iam get-user \
             --user-name "$IAM_USER" \
             --policy-name "$policy"
 
-        echo "Deleted inline policy: $policy"
     done
 
-    # Remove from groups
     for group in $(aws iam list-groups-for-user \
         --user-name "$IAM_USER" \
         --query 'Groups[].GroupName' \
@@ -212,67 +193,21 @@ if aws iam get-user \
             --group-name "$group" \
             --user-name "$IAM_USER"
 
-        echo "Removed from group: $group"
     done
-
-    # Delete SSH keys
-    for key in $(aws iam list-ssh-public-keys \
-        --user-name "$IAM_USER" \
-        --query 'SSHPublicKeys[].SSHPublicKeyId' \
-        --output text); do
-
-        aws iam delete-ssh-public-key \
-            --user-name "$IAM_USER" \
-            --ssh-public-key-id "$key"
-    done
-
-    # Delete signing certificates
-    for cert in $(aws iam list-signing-certificates \
-        --user-name "$IAM_USER" \
-        --query 'Certificates[].CertificateId' \
-        --output text); do
-
-        aws iam delete-signing-certificate \
-            --user-name "$IAM_USER" \
-            --certificate-id "$cert"
-    done
-
-    # Delete service-specific credentials
-    for cred in $(aws iam list-service-specific-credentials \
-        --user-name "$IAM_USER" \
-        --query 'ServiceSpecificCredentials[].ServiceSpecificCredentialId' \
-        --output text 2>/dev/null); do
-
-        aws iam delete-service-specific-credential \
-            --user-name "$IAM_USER" \
-            --service-specific-credential-id "$cred"
-    done
-
-    # Deactivate MFA devices
-    for serial in $(aws iam list-mfa-devices \
-        --user-name "$IAM_USER" \
-        --query 'MFADevices[].SerialNumber' \
-        --output text); do
-
-        aws iam deactivate-mfa-device \
-            --user-name "$IAM_USER" \
-            --serial-number "$serial"
-    done
-
-    echo "Deleting IAM user..."
 
     aws iam delete-user \
         --user-name "$IAM_USER"
 
-    echo "IAM user deleted."
+    log "IAM user deleted."
 
 else
 
-    echo "IAM user does not exist."
+    log "IAM user does not exist."
 
 fi
 
-echo ""
-echo "======================================"
-echo "AWS CLEANUP COMPLETE"
-echo "======================================"
+#############################################
+# DONE
+#############################################
+
+log "AWS CLEANUP COMPLETE"
