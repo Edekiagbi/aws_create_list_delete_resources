@@ -30,7 +30,7 @@ RDS_ID="mysqlserver01"
 echo " Creating EC2 instance..."
 
 INSTANCE_ID=$(aws ec2 run-instances \
-  --image-id ami-00798defc9b82317f \
+  --image-id ami-9839330838373 \
   --instance-type t3.micro \
   --key-name amikey \
   --query "Instances[0].InstanceId" \

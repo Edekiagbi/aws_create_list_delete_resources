@@ -1,66 +1,101 @@
 #!/bin/bash
 
-# ==============================
-# AWS RESOURCE LIST SCRIPT
-# ==============================
+#Authors: Abraham/Kate
 
-set -e
-
-echo "======================================"
-echo "AWS RESOURCE INVENTORY"
-echo "======================================"
+#Date: 2026-06-27
 
 # ==============================
-# 1. EC2 INSTANCES
+# AWS RESOURCE CREATION SCRIPT
 # ==============================
 
-echo ""
-echo "EC2 INSTANCES"
-echo "--------------------------------------"
+set -e  # stop if anything fails
 
-aws ec2 describe-instances \
-  --query "Reservations[*].Instances[*].[InstanceId,State.Name,PublicIpAddress]" \
-  --output table
+echo " Starting AWS resource creation..."
 
 # ==============================
-# 2. S3 BUCKETS
+# VARIABLES
 # ==============================
 
-echo ""
-echo "S3 BUCKETS"
-echo "--------------------------------------"
+REGION="us-east-1"
 
-aws s3 ls
-
-# ==============================
-# 3. IAM USERS
-# ==============================
-
-echo ""
-echo "IAM USERS"
-echo "--------------------------------------"
-
-aws iam list-users \
-  --query "Users[*].[UserName,CreateDate]" \
-  --output table
+INSTANCE_ID=""
+BUCKET_NAME="abraham-dev-bucket-001"
+IAM_USER="abraham-dev-user"
+RDS_ID="mysqlserver01"
 
 # ==============================
-# 4. RDS INSTANCES
+# 1. CREATE EC2 INSTANCE
 # ==============================
 
-echo ""
-echo "RDS DATABASES"
-echo "--------------------------------------"
+echo " Creating EC2 instance..."
 
-aws rds describe-db-instances \
-  --query "DBInstances[*].[DBInstanceIdentifier,DBInstanceStatus,Engine]" \
-  --output table
+INSTANCE_ID=$(aws ec2 run-instances \
+  --image-id ami-8734637384738 \
+  --instance-type t3.micro \
+  --key-name amikey \
+  --query "Instances[0].InstanceId" \
+  --output text)
+
+echo "EC2 Created: $INSTANCE_ID"
+
+# ==============================
+# 2. CREATE S3 BUCKET
+# ==============================
+
+echo "Creating S3 bucket..."
+
+aws s3api create-bucket \
+  --bucket $BUCKET_NAME \
+  --region $REGION
+
+echo "S3 Bucket Created: $BUCKET_NAME"
+
+# ==============================
+# 3. CREATE IAM USER
+# ==============================
+
+echo "Creating IAM user..."
+
+aws iam create-user \
+  --user-name $IAM_USER
+
+echo "IAM User Created: $IAM_USER"
+
+# ==============================
+# 4. CREATE IAM ACCESS KEY
+# ==============================
+
+echo "Creating access key..."
+
+aws iam create-access-key \
+  --user-name $IAM_USER > access-key.json
+
+echo "Access key saved in access-key.json"
+
+# ==============================
+# 5. CREATE RDS INSTANCE
+# ==============================
+
+echo "Creating RDS instance..."
+
+aws rds create-db-instance \
+  --db-instance-identifier $RDS_ID \
+  --db-instance-class db.t3.micro \
+  --engine mysql \
+  --allocated-storage 20 \
+  --master-username admin \
+  --master-user-password MySecretPassword123
+
+echo "RDS creation started: $RDS_ID"
 
 # ==============================
 # DONE
 # ==============================
 
-echo ""
-echo "======================================"
-echo "AWS RESOURCE LIST COMPLETE"
-echo "======================================"
+echo "ALL RESOURCES CREATION INITIATED SUCCESSFULLY"
+echo "--------------------------------------------"
+echo "EC2 Instance: $INSTANCE_ID"
+echo "S3 Bucket: $BUCKET_NAME"
+echo "IAM User: $IAM_USER"
+echo "RDS: $RDS_ID (still creating)"
+echo "--------------------------------------------"
